@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working on **lD Mixer** (`ldmixer`), an 
 
 ## What the project is for
 
-lD Mixer replaces Audient's iD Mixer on Linux and targets the iD family in general (profiles per model; unverified models are recognized, not driven). Tested only on the owner's iD24 (firmware 1.12) with Artix Linux, kernel 7.3.1 (CachyOS), PipeWire 1.6.11, WirePlumber 0.5.18, EasyEffects 8.3, niri (Wayland) with a quickshell tray and the adw-gtk3 theme. The project is largely AI-written ("~90% vibe coding") without a proper human review, and the README says so together with a use-at-your-own-risk notice; keep that notice. The README's tested-environment list names components without versions (they change too often); only the interface firmware version is listed.
+lD Mixer replaces Audient's iD Mixer on Linux and targets the iD family in general (profiles per model; unverified models are recognized, not driven). Tested only on the owner's iD24 (firmware 1.12) with Artix Linux, kernel 7.3.1 (CachyOS), PipeWire 1.6.11, WirePlumber 0.5.18, EasyEffects 8.3, niri (Wayland) with a quickshell tray. The project is largely AI-written ("~90% vibe coding") without a proper human review, and the README says so together with a use-at-your-own-risk notice; keep that notice. The README's tested-environment list names components without versions (they change too often); only the interface firmware version is listed.
 
 ## Project rules (from the owner; do not break)
 
@@ -13,11 +13,11 @@ lD Mixer replaces Audient's iD Mixer on Linux and targets the iD family in gener
 3. **Ask before writing to the interface during experiments.** Take a snapshot first (`ldmixer snapshot <file>`); read-only probing is fine.
 4. **Native packages, no Flatpak.** Arch (`packaging/arch/PKGBUILD`, built with `makepkg`), Fedora (`packaging/fedora/ldmixer.spec`), Nix (`flake.nix`), and `make install`. Every install path must be fully removable with **`ldmixer uninstall`**.
 5. **One command, `ldmixer`.** `ldmixer gui` opens the window, `ldmixer uninstall` removes everything; no extra binaries.
-6. **Rust.** GTK 4 (gtk4-rs) + libadwaita, rusb, ksni.
+6. **Rust.** egui (eframe, wgpu backend), rusb, ksni. No GTK or Qt: the window must look the same whatever the desktop theme is (the owner moved off GTK 4 + libadwaita because theme switches looked wrong).
 7. **US English** for code comments and docs. There is no translated README; keep `README.md` short. Agents always reply to the owner in English and work in English (commit messages, tool descriptions, notes), even when the owner writes in another language.
 8. **No hard wrapping in Markdown.** One paragraph or list item is one line; break lines only for a real new paragraph, list item, table row or code block. The owner edits these files by hand.
 9. **Behave like Audient's iD Mixer**: Main, Cue A, Cue B, monitor section, routing, loopback.
-10. Commit messages end with the co-author trailer the session provides. Commit or push only when asked or as part of an agreed task.
+10. Commit messages follow Conventional Commits (`type(scope): summary`, e.g. `feat(gui): …`, `fix(daemon): …`, `docs: …`, `chore(release): 0.6.3`; `!` marks a breaking change). Add the co-author trailer only when the session provides one. Commit or push only when asked or as part of an agreed task.
 
 ## Names and identifiers
 
@@ -25,7 +25,7 @@ lD Mixer replaces Audient's iD Mixer on Linux and targets the iD family in gener
 |-------|-------|
 | Product name | lD Mixer (lD = Linux iD) |
 | Command, package, crate | `ldmixer` |
-| App ID (GTK, desktop file, icon, tray) | `com.lovebycoma.ldmixer` (`ldmixer::APP_ID`) |
+| App ID (Wayland app_id, desktop file, icon, tray) | `com.lovebycoma.ldmixer` (`ldmixer::APP_ID`) |
 | Repository | `github.com/lovebycoma/ldmixer` (private until published) |
 | Config / state | `~/.config/ldmixer/`, `~/.local/state/ldmixer/` |
 | Socket | `$XDG_RUNTIME_DIR/ldmixer.sock` (mode 0600) |
@@ -42,15 +42,15 @@ ldmixer CLI │                ├ vdev::Manager ── pw-loopback children    
             └───────────────────────────────────────────────────────────────┘
 ```
 
-- **Daemon** (`src/daemon.rs`): single owner of the device. All inputs (engine events, client requests, tray actions, timer, signals) go through one channel to the main thread, so state needs no locks. Restores the mix on connect (first run: reads the device's mix instead of writing), autosaves one second after the last change, reconciles virtual devices. Remembers the last monitor volume (`<model>.monitor.json`, outside the mix and presets) and, when the "Restore Volume" setting is on, writes it back on connect (the iD24 powers up at -inf), retrying for 10 s and not recording the power-up value meanwhile.
-- **Engine** (`src/engine.rs`): background thread with the USB handle. Diffs the desired state and writes only changed cells/routes; polls meters (~30 Hz), the monitor section (150 ms), system state (1 s; PipeWire quantum every 5 s). Goes quiet for 3 s when the stream rate changes (control traffic during a rate change can wedge the firmware). After a system sleep (boot clock ahead of the monotonic clock) it reopens the device and rewrites the whole mix, since the interface can be reset while the USB handle survives. A panic restarts the engine instead of leaving the daemon without one (that once left the device unmanaged after a suspend until the daemon was restarted).
+- **Daemon** (`src/daemon.rs`): single owner of the device. All inputs (engine events, client requests, tray actions, timer, signals) go through one channel to the main thread, so state needs no locks. Restores the mix on connect (first run: reads the device's mix instead of writing), autosaves one second after the last change, reconciles virtual devices. Remembers the last monitor volume (`<model>.monitor.json`, outside the mix and presets) and, when the "Restore Volume" setting is on, writes it back on connect (the iD24 powers up at -inf), retrying for 10 s and not recording the power-up value meanwhile. Stops itself when its socket file disappears (checked every 500 ms by device/inode): the daemon is started with `setsid` and survives logout, while elogind removes `$XDG_RUNTIME_DIR` (socket and lock) with the session, so a leftover daemon would keep the USB claim and lock out the next session's daemon (the cause of the occasional "in use by another program" on login, with a GUI that did nothing). On exit it removes the socket only if it is still its own.
+- **Engine** (`src/engine.rs`): background thread with the USB handle. Diffs the desired state and writes only changed cells/routes; polls meters (~30 Hz), the monitor section (150 ms), system state (1 s; PipeWire quantum every 5 s). Goes quiet for 3 s when the stream rate changes (control traffic during a rate change can wedge the firmware). After a system sleep (boot clock ahead of the monotonic clock) it reopens the device and rewrites the whole mix, since the interface can be reset while the USB handle survives. When the claim fails with Busy, `device::usb_holders` lists this user's processes with the device node open (from `/proc`); an `ldmixer daemon` among them whose socket (from its `XDG_RUNTIME_DIR`) no longer answers is an orphan and gets SIGTERM, then SIGKILL after 5 s, and the engine retries after 0.5 s; a reachable daemon is left alone, and other holders are named in the error. A panic restarts the engine instead of leaving the daemon without one (that once left the device unmanaged after a suspend until the daemon was restarted).
 - **IPC** (`src/ipc.rs`): newline-delimited JSON `Request`/`Notice`. `RemoteIo` implements `ControlIo` over the socket so CLI commands work while the daemon runs. `connect_or_spawn` starts the daemon on demand.
 - **Device layer** (`src/device.rs`): `ControlIo` trait with typed helpers; `UsbDevice` (real) and `mock::MockDevice` (`--mock`).
 - **Protocol tables** (`src/protocol.rs`): profiles (only the iD24 is driven), routing codes, level encoding, fader taper.
 - **Mixer model** (`src/mixer.rs`): strips, links, per-mix sends, mix names and colors (`mix_colors`, `#rrggbb`, empty = default), hidden strips; computes the 96-cell matrix (mute/solo/pan/master are baked in, as the hardware has none of them). `STATE_VERSION` = 2; version 1 files are migrated (linked pairs get L100/R100).
 - **Virtual devices** (`src/vdev.rs`): one `pw-loopback` per device; `Manager::reconcile` keeps the running set equal to the wanted set and retries failures.
 - **Tray** (`src/tray.rs`), **CLI** (`src/cli.rs`), **entry point** (`src/main.rs`, embeds `data/uninstall.sh`).
-- **GUI** (`src/gui/mod.rs`, `src/gui/widgets.rs`): pure daemon client. It edits a copy of `MixerState` and sends it (coalesced to ~60/s).
+- **GUI** (`src/gui/mod.rs`, `src/gui/widgets.rs`): egui, pure daemon client. A connection thread forwards notices and reconnects; the window edits a copy of `MixerState` and sends it (coalesced to ~60/s).
 
 ## Hardware and protocol facts that matter
 
@@ -72,13 +72,14 @@ Details and sources in `docs/PROTOCOL.md`. Verified on an iD24 (firmware 1.12):
 
 ## GUI notes
 
-- The fader is a `SnapArea` (render nodes, GPU); its static scale is a cached texture. A Cairo `DrawingArea` redrawn at meter rate cost ~50% CPU; the render-node version ~1%. Keep frequently redrawn widgets on render nodes, and skip redraws when nothing changed.
-- App CSS is registered at `STYLE_PROVIDER_PRIORITY_USER + 100`: the owner uses adw-gtk3, whose user `gtk.css` loads a full libadwaita stylesheet that otherwise overrides app CSS. Strip buttons have a minimum size (`tiny_w()` x `tiny_h()`), fill their row, and drop `text-button`/`image-button`. Mix colors are a second, generated CSS provider (`mix_color_css`); the dot in front of each mix opens the color picker.
-- Light/dark follows the GTK theme, with no setting of its own. The owner's shell (Noctalia) rewrites `~/.config/gtk-4.0/noctalia.css` on a mode switch and GTK reads the user `gtk.css` only at startup, so `watch_user_theme` monitors that folder (read-only) and reloads `gtk.css` into a provider at `STYLE_PROVIDER_PRIORITY_USER + 1`. The drawn fader and knob choose their light or dark `Palette` from the widget's CSS text color (`widgets::is_dark`), not from the portal.
-- The GUI sets its own (in-process) `gtk-font-rendering` to Manual: GTK 4.24's automatic mode cut the top pixel row off glyphs at fractional scales (1.25). Check text at the owner's real scale through niri (`niri msg action screenshot-window`), not only with `LDMIXER_SCREENSHOT`, which renders at scale 1.
-- Sizes are in em, not px: CSS uses `em`, Rust uses `widgets::em()`/`emi()`, measured once at startup from the GTK font and text scale (1 em = 14.67 px at 11 pt / 96 dpi). Only hairlines stay in px.
-- Layout: strips (edge to edge, linked pair = exactly 2 x `strip_w()`) | Mixes accordion | Monitor column. Breakpoints (em-based) stack Mixes above Monitor below 90 em and tuck the side column into an overlay sidebar (header button) below 55 em. Strip order (modeled on Audient's iD Mixer): header (name, input type, top line in the open mix's color), Ø/device buttons, pans with L/R, MONO/STEREO badge (click links or unlinks the pair), S | M, level, meter + fader.
-- Stock GTK first: colors come from libadwaita named colors (`@view_bg_color`, `@accent_bg_color`, ...) and joined buttons use `.linked`; only state colors (mute, solo, cut, ...) and the drawn fader/knob parts are fixed. Typed values: click any dB/pan readout.
+- egui via eframe with the **wgpu** renderer (Vulkan, or GLES without Vulkan); it took about a third less CPU per frame than eframe's glow backend on the owner's NVIDIA card. egui redraws the whole window each frame, so frame count is the cost: meter readings schedule one frame each with `request_repaint_after(1 ms)` (a zero-delay `request_repaint()` makes egui draw two frames), the connection thread drops repeated identical meter readings, and an idle window draws nothing. Measured with mock meters moving: ~4.6% of one core at 30 fps; idle ~0.
+- `NativeOptions::system_font_fallback` is off: egui's on-demand system font provider cost several percent of CPU per frame. `load_fonts` asks fontconfig once (`fc-match`, read-only) for sans-serif regular and bold (the `bold` font family) plus one CJK font for the user's locale (ko/ja/zh), ahead of egui's built-in fonts. The built-in fonts have no emoji or symbols, so icons (speaker, microphone, pencil, chevrons) are drawn by `widgets::paint_icon`; do not put symbol characters in labels.
+- Theme: dark by default, light from the side column (`Settings::light_theme`, stored by the daemon). Nothing follows the desktop's GTK/Qt theme. All colors are in `widgets::Palette` (`DARK`, `LIGHT`); state colors (cut, dim, talk) are fixed; `setup_style` maps the palette onto stock egui widgets (combo boxes, dialogs) for both themes.
+- No in-app header bar: the title bar is the window manager's (niri, with the owner's `prefer-no-csd`, draws none). The window title carries the device (`App::update_title`). The former main menu is laid out inline in the Monitor column between Outputs and System (Presets; lD Mixer: theme, load from device, reset, quit); About (version, links, credits, license) is a section below System, and Hidden Channels a collapsible section under the mixes. Section titles carry no descriptions, and buttons use the stock color (no red). In the wide layout the Mixes and Monitor columns scroll separately.
+- Sizes are in em (`widgets::em`, 1 em = 14 points); egui points already include the output scale.
+- Layout: strips (edge to edge, linked pair = exactly 2 x `strip_w()`) | Mixes accordion | Monitor column, split by hand from the remaining rect (`egui::Panel::right` does not shrink a top-down parent `Ui` in 0.38). Below 90 em Mixes stack above Monitor; below 55 em the side column becomes an overlay toggled by a floating "Mixes & Monitor" button. Strip order (modeled on Audient's iD Mixer): header (name, input type, top line in the open mix's color), Ø/device buttons, pans with L/R, MONO/STEREO badge (click links or unlinks the pair), S | M, level, meter + fader.
+- Widgets (`src/gui/widgets.rs`) edit the value they are given and return whether the user changed it; device echoes never fire callbacks. Typed values: click any dB/pan readout (`value_edit`). Scroll over a fader or knob changes it and is taken from the surrounding scroll area.
+- Single instance: `ldmixer gui` takes `$XDG_RUNTIME_DIR/ldmixer.gui.lock`; a second one sends `Request::Raise` through the daemon (`Notice::Raise` to windows) and exits. The tray's "Open" spawns `ldmixer gui`, so it raises an open window the same way.
 
 ## Testing
 
@@ -90,16 +91,16 @@ cargo run -- gui --mock                      # UI against the simulated iD24
 
 Isolated runs that do not disturb the owner's running instance:
 
-- `LDMIXER_CONFIG_DIR=<dir>`: separate lD Mixer settings. **Do not override `XDG_CONFIG_HOME` for GUI checks**; it hides the owner's GTK theme and screenshots stop matching what they see.
+- `LDMIXER_CONFIG_DIR=<dir>`: separate lD Mixer settings (theme included).
 - A short `XDG_RUNTIME_DIR` (socket paths are limited to 108 bytes) plus an absolute `WAYLAND_DISPLAY=/run/user/<uid>/wayland-1`.
-- `LDMIXER_SCREENSHOT=<png>` renders the window to a file and quits (`LDMIXER_SCREENSHOT_BUS=main|cuea|cueb`, `LDMIXER_SCREENSHOT_DELAY_MS=<ms>`); it also makes the GUI non-unique so it does not hand off to a running window.
+- `LDMIXER_SCREENSHOT=<png>` renders the window to a file at the real output scale and quits (`LDMIXER_SCREENSHOT_BUS=main|cuea|cueb`, `LDMIXER_SCREENSHOT_DELAY_MS=<ms>`); it also skips the single-instance lock so it does not hand off to a running window. Each run opens a real window on the owner's screen; keep the number of runs small.
 - `LDMIXER_MOCK_SILENT=1`: mock meters stay silent (for CPU comparisons).
 - CPU: sample `utime+stime` from `/proc/<pid>/stat` over a few seconds.
 
 ## Packaging and releases
 
 - Version lives in `Cargo.toml`, `packaging/arch/PKGBUILD` (`pkgver=`) and `packaging/fedora/ldmixer.spec`. `makepkg` rewrites the PKGBUILD's `pkgver` line; do not commit that change (`git checkout` it).
-- The PKGBUILD builds from the local clone's committed state (`LDMIXER_SOURCE` overrides).
+- The PKGBUILD builds from the local clone's committed state (`LDMIXER_SOURCE` overrides). `LDMIXER_WORKTREE=1 makepkg -Csi` builds the working tree instead (`-C`: an earlier build's working copy in `src/` can fail to update) (uncommitted and untracked, non-ignored files) via a snapshot commit made with a temporary index and kept at `refs/ldmixer/worktree`; branch, index and stash are untouched.
 - `make install` writes a manifest used by `ldmixer uninstall` for manual installs. The uninstaller detects pacman, rpm, Nix or the manifest.
 
 ## History of decisions
@@ -109,6 +110,7 @@ Isolated runs that do not disturb the owner's running instance:
 3. Control over the DFU interface (BiD's approach) instead of a kernel module (Monix) or a patched snd-usb-audio (audient-id24-dkms).
 4. Single `ldmixer` binary; background service + tray so the mix and virtual devices outlive the window; GUI and CLI are clients.
 5. Renamed from `ld-mixer` to `ldmixer` before any public release; App ID `com.lovebycoma.ldmixer`.
+6. GTK 4 + libadwaita was replaced by egui (the owner's call): following the desktop's GTK theme looked wrong on theme switches. Dark is the default; the title bar follows the window manager.
 
 ## Open items
 

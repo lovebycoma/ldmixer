@@ -81,13 +81,7 @@ fn main() -> ExitCode {
             println!("ldmixer {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("gui") => {
-            if gui::run(mock) == gtk::glib::ExitCode::SUCCESS {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+        Some("gui") => gui::run(mock),
         Some("uninstall") => uninstall(&args[1..]),
         Some("daemon") => report(ldmixer::daemon::run(mock)),
         Some("start") => report(start(mock)),

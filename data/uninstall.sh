@@ -81,6 +81,10 @@ fi
 # rewrites settings; stopping the service also removes its virtual devices.
 # The bracket keeps this pattern from matching this script's command line.
 pkill -f 'ldmixe[r] (gui|daemon)' 2>/dev/null || true
+# Their lock files in the runtime directory (a tmpfs, emptied at logout anyway).
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${SUDO_USER:-}" ]; then
+    rm -f -- "$XDG_RUNTIME_DIR/ldmixer.lock" "$XDG_RUNTIME_DIR/ldmixer.gui.lock"
+fi
 
 if [ "$keep_user" -eq 0 ]; then
     for p in $user_paths; do

@@ -4,7 +4,7 @@
 //! transport (and a mock device), the mixer state model, persistence and the
 //! background device engine.
 
-/// Application ID: GTK application, desktop file, icon and tray name.
+/// Application ID: Wayland app_id, desktop file, icon and tray name.
 pub const APP_ID: &str = "com.lovebycoma.ldmixer";
 
 pub mod config;

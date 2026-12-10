@@ -17,11 +17,20 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  make
-BuildRequires:  pkgconfig(gtk4)
-BuildRequires:  pkgconfig(libadwaita-1)
 BuildRequires:  pkgconfig(libusb-1.0)
 BuildRequires:  systemd-rpm-macros
 Requires:       hicolor-icon-theme
+# The window loads these at run time (dlopen), so rpm cannot find them.
+Requires:       libwayland-client
+Requires:       libxkbcommon
+Requires:       vulkan-loader
+Requires:       libglvnd-egl
+Requires:       fontconfig
+Recommends:     libX11
+Recommends:     libXcursor
+Recommends:     libXrandr
+Recommends:     libXi
+Recommends:     libxkbcommon-x11
 # pw-loopback and pw-dump, for the virtual inputs/outputs
 Recommends:     pipewire-utils
 

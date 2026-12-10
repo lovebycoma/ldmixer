@@ -18,7 +18,7 @@ use crate::protocol::Profile;
 
 pub fn config_dir() -> PathBuf {
     // Lets tests and experiments keep a separate configuration without
-    // changing XDG_CONFIG_HOME (which would also hide the user's GTK theme).
+    // changing XDG_CONFIG_HOME.
     if let Some(dir) = std::env::var_os("LDMIXER_CONFIG_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return dir;
     }
@@ -40,6 +40,9 @@ pub struct Settings {
     /// iD24 powers up with it at -inf).
     #[serde(default)]
     pub restore_monitor_volume: bool,
+    /// The window's light theme; dark is the default.
+    #[serde(default)]
+    pub light_theme: bool,
 }
 
 /// Device values remembered outside the mix (not stored in presets).

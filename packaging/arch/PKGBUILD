@@ -6,6 +6,15 @@
 # By default the package is built from the git checkout this PKGBUILD lives
 # in (committed changes only). Set LDMIXER_SOURCE to build from elsewhere,
 # e.g. LDMIXER_SOURCE=https://github.com/lovebycoma/ldmixer.git makepkg -si
+#
+# To try uncommitted work without committing it:
+#   LDMIXER_WORKTREE=1 makepkg -Csi
+# (-C starts from a clean src/; updating a working copy left by an earlier
+# build can fail.) This builds the working tree as it is now (changes and new files, minus
+# .gitignore'd ones). It snapshots the tree into a commit through a temporary
+# index, so the branch, the staging area and the stash are left alone; the
+# snapshot is kept under the ref refs/ldmixer/worktree so makepkg can fetch it
+# (remove it with: git update-ref -d refs/ldmixer/worktree).
 
 pkgname=ldmixer
 pkgver=0.6.2
@@ -14,11 +23,42 @@ pkgdesc="Unofficial mixer and monitor control for Audient iD interfaces (lD = Li
 arch=('x86_64' 'aarch64')
 url="https://github.com/lovebycoma/ldmixer"
 license=('MIT')
-depends=('gtk4' 'libadwaita' 'libusb' 'glib2' 'cairo' 'pango' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
-optdepends=('pipewire: per-channel virtual inputs/outputs and the loopback input (pw-loopback, pw-dump)')
+# The window loads Wayland, xkbcommon, Vulkan/EGL and (on X11) the X
+# libraries at run time, so they are listed by hand.
+depends=('libusb' 'wayland' 'libxkbcommon' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
+optdepends=('pipewire: per-channel virtual inputs/outputs and the loopback input (pw-loopback, pw-dump)'
+            'libx11: the window in X11 sessions'
+            'libxcursor: the window in X11 sessions'
+            'libxrandr: the window in X11 sessions'
+            'libxi: the window in X11 sessions'
+            'libxkbcommon-x11: the window in X11 sessions')
 makedepends=('cargo' 'git' 'make' 'pkgconf')
 options=('!lto')
-source=("$pkgname::git+${LDMIXER_SOURCE:-file://$(realpath "$startdir/../..")}")
+_repo=$(realpath "$startdir/../..")
+
+# The working tree as a commit on top of HEAD (see LDMIXER_WORKTREE above).
+# Dates are HEAD's, so the same tree always gives the same commit, also when
+# makepkg reads this file again after pkgver().
+_worktree_commit() {
+  local index tree date
+  index=$(mktemp) || return 1
+  cp "$(git -C "$_repo" rev-parse --path-format=absolute --git-path index)" "$index" 2>/dev/null
+  GIT_INDEX_FILE=$index git -C "$_repo" add -A &&
+    tree=$(GIT_INDEX_FILE=$index git -C "$_repo" write-tree)
+  rm -f "$index"
+  [ -n "$tree" ] || return 1
+  date=$(git -C "$_repo" show -s --format=%cI HEAD)
+  GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+    git -C "$_repo" commit-tree "$tree" -p HEAD -m "ldmixer: working tree build"
+}
+
+if [ -n "${LDMIXER_WORKTREE:-}" ] && [ -z "${LDMIXER_SOURCE:-}" ]; then
+  _commit=$(_worktree_commit) || { echo "LDMIXER_WORKTREE: cannot snapshot $_repo" >&2; exit 1; }
+  git -C "$_repo" update-ref refs/ldmixer/worktree "$_commit"
+  source=("$pkgname::git+file://$_repo#commit=$_commit")
+else
+  source=("$pkgname::git+${LDMIXER_SOURCE:-file://$_repo}")
+fi
 sha256sums=('SKIP')
 
 pkgver() {

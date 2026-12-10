@@ -21,9 +21,9 @@ Tested on (everything else is untested):
 - Interface: Audient iD24, firmware 1.12
 - Distribution: Artix Linux with the CachyOS kernel
 - Audio: PipeWire, WirePlumber, EasyEffects
-- Desktop: niri (Wayland), quickshell tray, adw-gtk3 theme
+- Desktop: niri (Wayland), quickshell tray
 
-Requirements: GTK ≥ 4.18, libadwaita ≥ 1.7, libusb 1.0, Rust ≥ 1.85, and the PipeWire command-line tools for virtual devices.
+Requirements: libusb 1.0, Wayland or X11, Vulkan or OpenGL (EGL) drivers, fontconfig, Rust ≥ 1.95, and the PipeWire command-line tools for virtual devices. The window draws its own dark (default) or light theme and does not depend on GTK or Qt.
 
 ## Install
 
@@ -38,10 +38,12 @@ cd packaging/arch
 makepkg -si
 ```
 
+This builds the committed state of your clone. To build uncommitted changes too, use `LDMIXER_WORKTREE=1 makepkg -Csi`.
+
 Fedora:
 
 ```sh
-sudo dnf install cargo rust make rpm-build 'pkgconfig(gtk4)' 'pkgconfig(libadwaita-1)' 'pkgconfig(libusb-1.0)'
+sudo dnf install cargo rust make rpm-build 'pkgconfig(libusb-1.0)'
 packaging/fedora/build-rpm.sh
 sudo dnf install packaging/fedora/out/RPMS/*/ldmixer-*.rpm
 ```
@@ -59,7 +61,7 @@ imports = [ ldmixer.nixosModules.default ];   # ldmixer = this flake
 programs.ldmixer.enable = true;
 ```
 
-Anything else (on Debian/Ubuntu first install `libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev`):
+Anything else (on Debian/Ubuntu first install `libusb-1.0-0-dev pkg-config`; the window needs `libwayland-client0 libxkbcommon0 libvulkan1 libegl1 fontconfig` at run time):
 
 ```sh
 make
@@ -79,9 +81,9 @@ ldmixer help         # all commands
 ```
 
 - The first start reads the mix the interface already has. After that, lD Mixer restores its own saved mix on connect.
-- Closing the window keeps the service running in the tray. Quit from the tray, the window menu, or `ldmixer stop`.
-- Mixes: Ctrl+1/2/3 switches Main, Cue A, Cue B. Click any dB or pan readout to type a value (`-12`, `-inf`, `C`, `L30`). Right-click a strip to rename or hide it. Click a mix's color dot to change its color, or the pencil to rename it.
-- Virtual devices: press 🎤/🔈 on a strip. Inputs and the loopback need the card profile **Multichannel Duplex** or **Pro Audio**.
+- Closing the window keeps the service running in the tray. Quit from the tray, **Quit Completely** in the side column, or `ldmixer stop`. Running `ldmixer gui` again brings the open window forward.
+- Mixes: open one in the Mixes column, or press Ctrl+1/2/3 for Main, Cue A, Cue B. Click any dB or pan readout to type a value (`-12`, `-inf`, `C`, `L30`). Right-click a strip to rename or hide it. Click a mix's color dot to change its color, or the pencil to rename it.
+- Virtual devices: press the microphone/speaker button on a strip. Inputs and the loopback need the card profile **Multichannel Duplex** or **Pro Audio**.
 - Command-line inspection (`scan`, `dump`, `snapshot`, `meters`, `watch`, `get`) only reads. Writing commands need `--write`.
 
 ## What it changes on your system
@@ -95,7 +97,7 @@ ldmixer help         # all commands
 
 - **Your home folder:** `~/.config/ldmixer/` (mix, settings, presets) and `~/.local/state/ldmixer/daemon.log`.
 - **While running:** the background service, a socket in `$XDG_RUNTIME_DIR`, and one `pw-loopback` process per virtual device.
-- **The interface** keeps the mix and routing it was sent, even after a power cycle. Use **Menu → Reset Mixer…** before uninstalling if you want defaults back.
+- **The interface** keeps the mix and routing it was sent, even after a power cycle. Use **Reset Mixer** (side column, under lD Mixer) before uninstalling if you want defaults back.
 - **Never touched:** PipeWire, WirePlumber and ALSA configuration, sample rate and quantum, default devices, kernel modules, groups, system services.
 
 ## Uninstall
@@ -109,7 +111,7 @@ It stops the service, deletes lD Mixer's files in your home folder, and removes 
 ## Troubleshooting
 
 - **"permission denied opening the iD24":** replug the interface after installing. On NixOS, enable `programs.ldmixer`.
-- **"in use by another program":** another lD Mixer, BiD, Monix or MixiD instance holds it. Check `ldmixer status`.
+- **"in use by another program":** the message names the program holding the interface (BiD, Monix, MixiD, ...); close it. An lD Mixer service left over from an earlier login session is stopped automatically.
 - **No sound:** the front-panel volume knob first, then faders, the mix master and **Outputs** routing.
 - **Virtual input error:** set the card profile to Multichannel Duplex or Pro Audio, and install `pw-loopback` and `pw-dump`.
 - **Anything else:** read `~/.local/state/ldmixer/daemon.log` (the previous run's log is `daemon.log.old`), or run `ldmixer daemon` in a terminal.

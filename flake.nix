@@ -24,12 +24,19 @@
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = with pkgs; [ pkg-config wrapGAppsHook4 gnumake ];
-          buildInputs = with pkgs; [ gtk4 libadwaita libusb1 ];
+          nativeBuildInputs = with pkgs; [ pkg-config makeWrapper gnumake ];
+          buildInputs = with pkgs; [ libusb1 ];
           cargoTestFlags = [ "--lib" ];
-          # pw-loopback / pw-dump for the virtual devices.
-          preFixup = ''
-            gappsWrapperArgs+=(--prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.pipewire ]})
+          # The window loads Wayland, xkbcommon, Vulkan/EGL and the X
+          # libraries at run time; pw-loopback / pw-dump run the virtual
+          # devices; fc-match picks the UI font.
+          postFixup = ''
+            wrapProgram $out/bin/ldmixer \
+              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (with pkgs; [
+                wayland libxkbcommon vulkan-loader libGL
+                xorg.libX11 xorg.libXcursor xorg.libXrandr xorg.libXi
+              ])} \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.pipewire pkgs.fontconfig ]}
           '';
           # cargo already built the binaries; install them plus data files.
           installPhase = ''

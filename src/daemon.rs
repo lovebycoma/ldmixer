@@ -364,6 +364,7 @@ impl Daemon {
                     self.engine.send(Command::ReadBack);
                 }
             }
+            Request::Raise => self.broadcast_except(&Notice::Raise, false, Some(id)),
             Request::Raw(op) => self.engine.send(Command::Raw { client: id, op }),
             Request::Shutdown => return false,
         }

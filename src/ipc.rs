@@ -124,6 +124,8 @@ pub enum Request {
     Optical { output: bool, mode: i32 },
     /// Re-read the mix from the device.
     ReadBack,
+    /// Bring the open window forward (a second `ldmixer gui` was started).
+    Raise,
     Raw(RawOp),
     /// Stop the daemon.
     Shutdown,
@@ -145,6 +147,8 @@ pub enum Notice {
     RawReply(Result<Vec<u8>, String>),
     /// The daemon is exiting on request; GUIs close too.
     Quitting,
+    /// Come to the front (sent to GUI clients).
+    Raise,
 }
 
 pub fn write_line<T: Serialize>(w: &mut impl Write, msg: &T) -> Result<()> {
