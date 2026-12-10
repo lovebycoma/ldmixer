@@ -28,6 +28,10 @@ const MONITOR_EVERY: Duration = Duration::from_millis(150);
 const QUANTUM_EVERY: Duration = Duration::from_secs(5);
 const SYSTEM_EVERY: Duration = Duration::from_millis(1000);
 const RECONNECT_EVERY: Duration = Duration::from_millis(2000);
+/// After stopping an orphaned service: retry this soon, and force it
+/// (SIGKILL) if it still holds the device after this long.
+const ORPHAN_RETRY: Duration = Duration::from_millis(500);
+const ORPHAN_KILL_AFTER: Duration = Duration::from_secs(5);
 const RATE_CHANGE_QUIET: Duration = Duration::from_secs(3);
 /// A tick gap in boot time (which counts sleep) this much longer than in
 /// monotonic time (which does not) means the system slept.
@@ -185,6 +189,8 @@ struct Engine {
     card: Option<std::path::PathBuf>,
     /// [`clocks`] at the previous tick, to notice a system sleep.
     last_clocks: (Duration, Duration),
+    /// Orphaned services asked to stop, and since when.
+    stopping: HashMap<i32, Instant>,
 }
 
 impl Engine {
@@ -210,6 +216,7 @@ impl Engine {
             watched: false,
             card: None,
             last_clocks: clocks(),
+            stopping: HashMap::new(),
         }
     }
 
@@ -420,13 +427,58 @@ impl Engine {
                 self.emit(Event::Connected(info));
             }
             Err(e) => {
-                let msg = e.to_string();
+                let mut msg = e.to_string();
+                if let Some(busy) = e.downcast_ref::<device::DeviceBusy>() {
+                    if let Some(note) = self.stop_orphans(busy) {
+                        msg = note;
+                    }
+                }
                 if self.last_error.as_deref() != Some(&msg) {
                     self.last_error = Some(msg.clone());
                     self.emit(Event::Disconnected(msg));
                 }
             }
         }
+    }
+
+    /// The device is claimed by an lD Mixer service that nobody can reach
+    /// any more (typically one left over from an ended login session: the
+    /// session's runtime directory, socket included, was removed while the
+    /// process kept running and holding the device). Ask it to stop, and
+    /// force it after a few seconds. A service whose socket still answers
+    /// is a live instance and is left alone.
+    fn stop_orphans(&mut self, busy: &device::DeviceBusy) -> Option<String> {
+        let now = Instant::now();
+        self.stopping.retain(|pid, _| busy.holders.iter().any(|h| h.pid == *pid));
+        let mut stopped = Vec::new();
+        for h in busy.holders.iter().filter(|h| h.is_ldmixer_daemon()) {
+            let socket = crate::ipc::socket_path_in(h.runtime_dir.clone());
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                continue;
+            }
+            let since = *self.stopping.entry(h.pid).or_insert(now);
+            let sig = if now - since >= ORPHAN_KILL_AFTER { libc::SIGKILL } else { libc::SIGTERM };
+            log::warn!(
+                "the {} is held by an unreachable lD Mixer service (pid {}, socket {} gone); sending {}",
+                busy.model,
+                h.pid,
+                socket.display(),
+                if sig == libc::SIGKILL { "SIGKILL" } else { "SIGTERM" }
+            );
+            // SAFETY: plain kill(2) on a process of this user.
+            unsafe { libc::kill(h.pid, sig) };
+            stopped.push(h.pid.to_string());
+        }
+        if stopped.is_empty() {
+            return None;
+        }
+        // Try again soon instead of after the full reconnect interval.
+        self.last_attempt = Some(now - RECONNECT_EVERY + ORPHAN_RETRY);
+        Some(format!(
+            "the {} was held by an old lD Mixer service (pid {}); stopping it and reconnecting",
+            busy.model,
+            stopped.join(", ")
+        ))
     }
 
     fn apply(&mut self, d: &Desired) -> anyhow::Result<()> {

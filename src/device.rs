@@ -174,6 +174,92 @@ pub fn is_gone(err: &anyhow::Error) -> bool {
     )
 }
 
+/// The control interface is claimed by someone else.
+#[derive(Debug)]
+pub struct DeviceBusy {
+    pub model: &'static str,
+    /// Other processes of this user that have the device node open (the
+    /// likely claimants). Other users' processes cannot be seen.
+    pub holders: Vec<Holder>,
+}
+
+impl std::fmt::Display for DeviceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<String> = self.holders.iter().map(|h| format!("{} (pid {})", h.describe(), h.pid)).collect();
+        if names.is_empty() {
+            write!(f, "the {} is in use by another program", self.model)
+        } else {
+            write!(f, "the {} is in use by another program: {}", self.model, names.join(", "))
+        }
+    }
+}
+
+impl std::error::Error for DeviceBusy {}
+
+/// A process that has a USB device node open.
+#[derive(Clone, Debug)]
+pub struct Holder {
+    pub pid: i32,
+    /// Its command line, program first.
+    pub cmdline: Vec<String>,
+    /// Its `XDG_RUNTIME_DIR` when it started (where an lD Mixer daemon
+    /// put its socket).
+    pub runtime_dir: Option<std::ffi::OsString>,
+}
+
+impl Holder {
+    /// True for an `ldmixer daemon` process.
+    pub fn is_ldmixer_daemon(&self) -> bool {
+        let prog = self.cmdline.first().map(|p| p.rsplit('/').next().unwrap_or(p));
+        prog == Some("ldmixer") && self.cmdline.iter().skip(1).any(|a| a == "daemon")
+    }
+
+    fn describe(&self) -> String {
+        if self.is_ldmixer_daemon() {
+            return "another lD Mixer service".into();
+        }
+        match self.cmdline.first() {
+            Some(p) => p.rsplit('/').next().unwrap_or(p).to_string(),
+            None => "unknown".into(),
+        }
+    }
+}
+
+/// Processes (other than this one) with `/dev/bus/usb/<bus>/<addr>` open.
+/// Reads `/proc` only; processes of other users are not readable and are
+/// left out.
+pub fn usb_holders(bus: u8, addr: u8) -> Vec<Holder> {
+    let node = std::path::PathBuf::from(format!("/dev/bus/usb/{bus:03}/{addr:03}"));
+    let me = std::process::id() as i32;
+    let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in procs.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else { continue };
+        let open = fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t == node));
+        if !open {
+            continue;
+        }
+        let split = |bytes: Vec<u8>| -> Vec<Vec<u8>> {
+            bytes.split(|&b| b == 0).filter(|s| !s.is_empty()).map(<[u8]>::to_vec).collect()
+        };
+        let cmdline = std::fs::read(entry.path().join("cmdline"))
+            .map(|b| split(b).into_iter().map(|a| String::from_utf8_lossy(&a).into_owned()).collect())
+            .unwrap_or_default();
+        let runtime_dir = std::fs::read(entry.path().join("environ")).ok().and_then(|b| {
+            use std::os::unix::ffi::OsStringExt;
+            split(b)
+                .into_iter()
+                .find_map(|kv| kv.strip_prefix(b"XDG_RUNTIME_DIR=").map(|v| std::ffi::OsString::from_vec(v.to_vec())))
+        });
+        out.push(Holder { pid, cmdline, runtime_dir });
+    }
+    out
+}
+
 /// An opened USB device with its control interface claimed.
 pub struct UsbDevice {
     handle: DeviceHandle<Context>,
@@ -213,7 +299,10 @@ impl UsbDevice {
                 );
             }
             handle.claim_interface(iface).map_err(|e| match e {
-                rusb::Error::Busy => anyhow!("the {} is in use by another program", profile.name),
+                rusb::Error::Busy => anyhow::Error::new(DeviceBusy {
+                    model: profile.name,
+                    holders: usb_holders(dev.bus_number(), dev.address()),
+                }),
                 e => anyhow::Error::from(e).context(format!("claiming interface {iface}")),
             })?;
             let serial = handle.read_serial_number_string_ascii(&desc).ok();

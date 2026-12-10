@@ -74,6 +74,9 @@ struct Daemon {
     tray_shown: Option<tray::Shown>,
     /// Whether the engine was last told that a window is watching.
     watched: bool,
+    /// Our socket and its (device, inode), to notice when it is removed.
+    socket: std::path::PathBuf,
+    socket_id: Option<(u64, u64)>,
 }
 
 /// Run the daemon in the foreground until stopped.
@@ -90,6 +93,7 @@ pub fn run(mock: bool) -> Result<()> {
     let _ = std::fs::remove_file(&path); // stale socket from a crash
     let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let socket_id = file_id(&path);
 
     // Block SIGINT/SIGTERM in every thread; one thread waits for them so
     // the main loop can shut down cleanly (and stop the virtual devices).
@@ -166,6 +170,8 @@ pub fn run(mock: bool) -> Result<()> {
         tray: tray::spawn(tx.clone()),
         tray_shown: None,
         watched: false,
+        socket: path.clone(),
+        socket_id,
     };
     log::info!("lD Mixer daemon listening on {}", path.display());
 
@@ -181,7 +187,10 @@ pub fn run(mock: bool) -> Result<()> {
     if let Some(t) = d.tray.take() {
         t.shutdown();
     }
-    let _ = std::fs::remove_file(&path);
+    // Only our own socket: a successor may already have bound a new one.
+    if file_id(&path).is_some() && file_id(&path) == d.socket_id {
+        let _ = std::fs::remove_file(&path);
+    }
     log::info!("lD Mixer daemon stopped");
     Ok(())
 }
@@ -235,6 +244,14 @@ impl Daemon {
         match msg {
             Msg::Quit => return false,
             Msg::Tick => {
+                if !self.socket_alive() {
+                    // Nobody can reach this daemon any more: its runtime
+                    // directory went away with the login session (or
+                    // someone removed the socket). Keeping the device would
+                    // lock out the next session's daemon, so stop.
+                    log::warn!("socket {} was removed; stopping", self.socket.display());
+                    return false;
+                }
                 self.save(false);
                 self.retry_restore();
                 if self.vdevs.maintain() {
@@ -252,6 +269,10 @@ impl Daemon {
             Msg::Tray(action) => return self.tray_action(action),
         }
         true
+    }
+
+    fn socket_alive(&self) -> bool {
+        self.socket_id.is_none() || file_id(&self.socket) == self.socket_id
     }
 
     fn send_to(&mut self, id: u64, n: &Notice) {
@@ -565,6 +586,12 @@ const RESTORE_FOR: Duration = Duration::from_secs(10);
 /// firmware rounds what it is sent to its encoder steps).
 fn same_volume(a: i16, b: i16) -> bool {
     (a as i32 - b as i32).abs() <= 128
+}
+
+/// A file's (device, inode), or `None` when it does not exist.
+fn file_id(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// Start `ldmixer gui` as a separate process.

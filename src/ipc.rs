@@ -21,10 +21,21 @@ use crate::protocol;
 use crate::vdev;
 
 pub fn socket_path() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
+    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// The socket path a process with this `XDG_RUNTIME_DIR` uses.
+pub fn socket_path_in(runtime_dir: Option<std::ffi::OsString>) -> PathBuf {
+    match runtime_dir.map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(dir) => dir.join("ldmixer.sock"),
         None => std::env::temp_dir().join(format!("ldmixer-{}.sock", unsafe { libc::getuid() })),
     }
+}
+
+/// The GUI's single-instance lock: a second `ldmixer gui` asks the first
+/// window to come forward instead of opening another.
+pub fn gui_lock_path() -> PathBuf {
+    socket_path().with_extension("gui.lock")
 }
 
 /// The daemon's single-instance lock, next to the socket. Whoever holds
@@ -37,15 +48,20 @@ pub fn lock_path() -> PathBuf {
 /// Take the single-instance lock without waiting; `None` when another
 /// daemon holds it. Keep the file open for as long as the lock is needed.
 pub fn try_lock() -> Result<Option<std::fs::File>> {
+    try_lock_at(&lock_path())
+}
+
+/// Take an exclusive `flock` on `path` without waiting; `None` when
+/// another process holds it.
+pub fn try_lock_at(path: &std::path::Path) -> Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
-    let path = lock_path();
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(&path)
+        .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         return Ok(Some(file));
