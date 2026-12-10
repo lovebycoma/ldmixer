@@ -17,7 +17,7 @@
 # (remove it with: git update-ref -d refs/ldmixer/worktree).
 
 pkgname=ldmixer
-pkgver=0.6.2
+pkgver=0.6.3
 pkgrel=1
 pkgdesc="Unofficial mixer and monitor control for Audient iD interfaces (lD = Linux iD)"
 arch=('x86_64' 'aarch64')
